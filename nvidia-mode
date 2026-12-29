@@ -1,0 +1,101 @@
+#!/bin/sh
+
+# Switch between PRIME render offload and NVIDIA-only graphics for the next Xorg session.
+#
+# NVIDIA-only mode links /etc/nvidia-mode/nvidia.conf into /etc/X11/xorg.conf.d, which makes the
+# NVIDIA graphics card the primary GPU. PRIME render offload mode removes the link. The xrandr
+# commands needed in NVIDIA-only mode are run by /etc/X11/xinit/xinitrc.d/90-nvidia-mode.sh.
+
+set -eu
+
+conf=/etc/nvidia-mode/nvidia.conf
+link=/etc/X11/xorg.conf.d/10-nvidia-mode.conf
+
+usage() {
+    cat <<EOF
+Usage: ${0##*/} [status|offload|nvidia]
+
+  status   Show the mode of the next and the running Xorg session (default)
+  offload  Use PRIME render offload: the integrated GPU renders by default
+  nvidia   Use the NVIDIA graphics card only
+
+Switching requires root and takes effect in the next Xorg session.
+EOF
+}
+
+# Mode of the next Xorg session, from the link in /etc/X11/xorg.conf.d
+configured_mode() {
+    if [ -L "$link" ] && [ "$(readlink "$link")" = "$conf" ]; then
+        echo nvidia
+    elif [ -e "$link" ] || [ -L "$link" ]; then
+        echo unknown
+    else
+        echo offload
+    fi
+}
+
+# Mode of the running Xorg session, from the providers reported by xrandr
+running_mode() {
+    if [ -z "${DISPLAY:-}" ]; then
+        echo "none (no Xorg session)"
+        return
+    fi
+    providers=$(xrandr --listproviders 2>/dev/null) || {
+        echo "unknown (xrandr failed)"
+        return
+    }
+    case "$providers" in
+        *name:NVIDIA-0*) echo nvidia ;;
+        *name:NVIDIA-G0*) echo offload ;;
+        *) echo unknown ;;
+    esac
+}
+
+require_root() {
+    if [ "$(id -u)" -ne 0 ]; then
+        echo "Switching requires root, e.g., sudo ${0##*/} $1" >&2
+        exit 1
+    fi
+}
+
+not_managed() {
+    echo "$link exists but is not managed by ${0##*/}; check it and remove it by hand." >&2
+    exit 1
+}
+
+case "${1:-status}" in
+    status)
+        echo "Next Xorg session: $(configured_mode)"
+        echo "Running Xorg session: $(running_mode)"
+        ;;
+    offload)
+        require_root offload
+        case "$(configured_mode)" in
+            nvidia) rm "$link" ;;
+            unknown) not_managed ;;
+        esac
+        echo "The next Xorg session uses PRIME render offload."
+        ;;
+    nvidia)
+        require_root nvidia
+        case "$(configured_mode)" in
+            offload)
+                if [ ! -f "$conf" ]; then
+                    echo "$conf not found; reinstall ${0##*/}." >&2
+                    exit 1
+                fi
+                mkdir -p "${link%/*}"
+                ln -s "$conf" "$link"
+                ;;
+            unknown) not_managed ;;
+        esac
+        echo "The next Xorg session uses the NVIDIA graphics card only."
+        ;;
+    -h | --help)
+        usage
+        ;;
+    *)
+        usage >&2
+        exit 1
+        ;;
+esac
